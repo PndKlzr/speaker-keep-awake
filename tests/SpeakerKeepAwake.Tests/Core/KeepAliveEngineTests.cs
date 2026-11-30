@@ -44,6 +44,26 @@ public sealed class KeepAliveEngineTests
     }
 
     [Fact]
+    public void ProcessedCopyOfOwnSignalDoesNotKeepEngineInRealAudioForever()
+    {
+        var catalog = new FakeCatalog { DefaultId = "speaker" };
+        using var renderer = new FakeRenderer();
+        var realAudio = true;
+        var monitor = new FakeMonitor { ActiveProvider = () => realAudio || renderer.IsPlaying };
+        using var engine = new KeepAliveEngine(catalog, monitor, renderer);
+        engine.UpdateSettings(AppSettings.Default with { SelectedDeviceId = "speaker" });
+
+        engine.Tick(Start);
+        realAudio = false;
+        engine.Tick(Start.AddMilliseconds(100));
+        engine.Tick(Start.AddMilliseconds(400));
+        engine.Tick(Start.AddMilliseconds(700));
+
+        Assert.Equal(KeepAliveStatus.KeepingAwake, engine.Status);
+        Assert.True(renderer.IsPlaying);
+    }
+
+    [Fact]
     public void FailedRendererUsesRetryBackoff()
     {
         var catalog = new FakeCatalog { DefaultId = "speaker" };
@@ -90,13 +110,14 @@ public sealed class KeepAliveEngineTests
     private sealed class FakeMonitor : IAudioActivityMonitor
     {
         public bool Active { get; set; }
+        public Func<bool>? ActiveProvider { get; init; }
         public Exception? Exception { get; init; }
         public int Calls { get; private set; }
         public bool IsRealAudioActive(string deviceId)
         {
             Calls++;
             if (Exception is not null) throw Exception;
-            return Active;
+            return ActiveProvider?.Invoke() ?? Active;
         }
     }
 
