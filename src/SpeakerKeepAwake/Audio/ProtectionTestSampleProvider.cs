@@ -28,11 +28,15 @@ public sealed class ProtectionTestSampleProvider : ISampleProvider
     public int Read(Span<float> buffer)
     {
         var read = _signal.Read(buffer);
+        var first = ProtectionTestTimeline.FirstSoundDuration.TotalSeconds;
         var second = ProtectionTestTimeline.SecondSoundAt.TotalSeconds;
         for (var index = 0; index < read; index++, _position++)
         {
             var seconds = _position / _channels / (double)_sampleRate;
-            buffer[index] += ConfirmationChimeSampleProvider.SampleAt(seconds >= second ? seconds - second : seconds);
+            // O primeiro toque se repete a cada segundo, para dar tempo de a caixa acordar.
+            // O segundo toca uma vez só: é nele que se percebe se o começo cortou.
+            var chimeTime = seconds < first ? seconds % 1 : seconds - second;
+            if (chimeTime >= 0) buffer[index] += ConfirmationChimeSampleProvider.SampleAt(chimeTime);
         }
 
         return read;

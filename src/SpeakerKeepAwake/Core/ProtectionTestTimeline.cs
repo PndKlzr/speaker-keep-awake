@@ -13,7 +13,7 @@ public readonly record struct ProtectionTestState(ProtectionTestPhase Phase, int
 /// <summary>Som, pausa e som de novo: o mesmo que acontece quando um vídeo é pausado e retomado.</summary>
 public sealed class ProtectionTestTimeline(DateTimeOffset startedAt)
 {
-    public static readonly TimeSpan FirstSoundDuration = TimeSpan.FromSeconds(1);
+    public static readonly TimeSpan FirstSoundDuration = TimeSpan.FromSeconds(4);
     public static readonly TimeSpan PauseDuration = TimeSpan.FromSeconds(12);
     public static readonly TimeSpan SecondSoundAt = FirstSoundDuration + PauseDuration;
     private static readonly TimeSpan End = SecondSoundAt + TimeSpan.FromSeconds(1.5);
