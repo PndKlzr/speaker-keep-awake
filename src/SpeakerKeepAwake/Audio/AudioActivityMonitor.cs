@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 
@@ -17,33 +16,26 @@ public sealed class AudioActivityMonitor : IAudioActivityMonitor, IDisposable
 
     public bool IsRealAudioActive(string deviceId)
     {
-        try
-        {
-            using var device = _enumerator.GetDevice(deviceId);
-            using var manager = device.AudioSessionManager;
-            manager.RefreshSessions();
-            var sessions = manager.Sessions;
-            var samples = new List<AudioSessionSample>(sessions.Count);
+        using var device = _enumerator.GetDevice(deviceId);
+        using var manager = device.AudioSessionManager;
+        manager.RefreshSessions();
+        var sessions = manager.Sessions;
+        var samples = new List<AudioSessionSample>(sessions.Count);
 
-            for (var index = 0; index < sessions.Count; index++)
-            {
-                using var session = sessions[index];
-                using var meter = session.AudioMeterInformation;
-                var sessionIdentifier = session.GetSessionIdentifier;
-                // FxSound mirrors the app's keep-alive tone in its own session; don't treat that as user audio.
-                samples.Add(new AudioSessionSample(
-                    (int)session.GetProcessID,
-                    session.State == AudioSessionState.AudioSessionStateActive,
-                    meter.MasterPeakValue,
-                    sessionIdentifier?.Contains("\\FxSound.exe", StringComparison.OrdinalIgnoreCase) == true));
-            }
-
-            return AudioActivityPolicy.AnyOtherSessionAudible(samples, _currentProcessId, ActivityThreshold);
-        }
-        catch (Exception exception) when (exception is COMException or InvalidOperationException)
+        for (var index = 0; index < sessions.Count; index++)
         {
-            return false;
+            using var session = sessions[index];
+            using var meter = session.AudioMeterInformation;
+            var sessionIdentifier = session.GetSessionIdentifier;
+            // FxSound mirrors the app's keep-alive tone in its own session; don't treat that as user audio.
+            samples.Add(new AudioSessionSample(
+                (int)session.GetProcessID,
+                session.State == AudioSessionState.AudioSessionStateActive,
+                meter.MasterPeakValue,
+                sessionIdentifier?.Contains("\\FxSound.exe", StringComparison.OrdinalIgnoreCase) == true));
         }
+
+        return AudioActivityPolicy.AnyOtherSessionAudible(samples, _currentProcessId, ActivityThreshold);
     }
 
     public void Dispose() => _enumerator.Dispose();

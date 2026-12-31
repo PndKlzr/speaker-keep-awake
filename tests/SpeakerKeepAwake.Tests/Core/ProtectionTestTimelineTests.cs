@@ -4,38 +4,19 @@ namespace SpeakerKeepAwake.Tests.Core;
 
 public sealed class ProtectionTestTimelineTests
 {
-    [Fact]
-    public void KeepsSignalRunningBeforeAudibleConfirmation()
+    private static readonly DateTimeOffset StartedAt = new(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(0, ProtectionTestPhase.FirstSound, 16)]
+    [InlineData(3, ProtectionTestPhase.FirstSound, 13)]
+    [InlineData(5, ProtectionTestPhase.Pause, 11)]
+    [InlineData(16, ProtectionTestPhase.SecondSound, 0)]
+    [InlineData(18, ProtectionTestPhase.Complete, 0)]
+    public void GoesFromSoundToPauseToSound(int seconds, ProtectionTestPhase phase, int remaining)
     {
-        var startedAt = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
-        var timeline = new ProtectionTestTimeline(startedAt);
+        var state = new ProtectionTestTimeline(StartedAt).GetState(StartedAt.AddSeconds(seconds));
 
-        var state = timeline.GetState(startedAt.AddSeconds(5));
-
-        Assert.Equal(ProtectionTestPhase.KeepAlive, state.Phase);
-        Assert.Equal(3, state.SecondsRemaining);
-    }
-
-    [Fact]
-    public void RequestsAudibleConfirmationAfterKeepAliveWindow()
-    {
-        var startedAt = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
-        var timeline = new ProtectionTestTimeline(startedAt);
-
-        var state = timeline.GetState(startedAt.AddSeconds(8));
-
-        Assert.Equal(ProtectionTestPhase.Confirmation, state.Phase);
-        Assert.Equal(0, state.SecondsRemaining);
-    }
-
-    [Fact]
-    public void CompletesAfterConfirmationHasPlayed()
-    {
-        var startedAt = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
-        var timeline = new ProtectionTestTimeline(startedAt);
-
-        var state = timeline.GetState(startedAt.AddMilliseconds(9_200));
-
-        Assert.Equal(ProtectionTestPhase.Complete, state.Phase);
+        Assert.Equal(phase, state.Phase);
+        Assert.Equal(remaining, state.SecondsRemaining);
     }
 }

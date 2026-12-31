@@ -2,28 +2,29 @@ namespace SpeakerKeepAwake.Core;
 
 public enum ProtectionTestPhase
 {
-    KeepAlive,
-    Confirmation,
+    FirstSound,
+    Pause,
+    SecondSound,
     Complete
 }
 
 public readonly record struct ProtectionTestState(ProtectionTestPhase Phase, int SecondsRemaining);
 
+/// <summary>Som, pausa e som de novo: o mesmo que acontece quando um vídeo é pausado e retomado.</summary>
 public sealed class ProtectionTestTimeline(DateTimeOffset startedAt)
 {
-    private static readonly TimeSpan KeepAliveDuration = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan ConfirmationDuration = TimeSpan.FromSeconds(1);
+    public static readonly TimeSpan FirstSoundDuration = TimeSpan.FromSeconds(4);
+    public static readonly TimeSpan PauseDuration = TimeSpan.FromSeconds(12);
+    public static readonly TimeSpan SecondSoundAt = FirstSoundDuration + PauseDuration;
+    private static readonly TimeSpan End = SecondSoundAt + TimeSpan.FromSeconds(1.5);
 
     public ProtectionTestState GetState(DateTimeOffset now)
     {
         var elapsed = now - startedAt;
-        if (elapsed >= KeepAliveDuration + ConfirmationDuration)
-            return new ProtectionTestState(ProtectionTestPhase.Complete, 0);
+        if (elapsed >= End) return new ProtectionTestState(ProtectionTestPhase.Complete, 0);
+        if (elapsed >= SecondSoundAt) return new ProtectionTestState(ProtectionTestPhase.SecondSound, 0);
 
-        if (elapsed >= KeepAliveDuration)
-            return new ProtectionTestState(ProtectionTestPhase.Confirmation, 0);
-
-        var secondsRemaining = Math.Max(1, (int)Math.Ceiling((KeepAliveDuration - elapsed).TotalSeconds));
-        return new ProtectionTestState(ProtectionTestPhase.KeepAlive, secondsRemaining);
+        var phase = elapsed < FirstSoundDuration ? ProtectionTestPhase.FirstSound : ProtectionTestPhase.Pause;
+        return new ProtectionTestState(phase, (int)Math.Ceiling((SecondSoundAt - elapsed).TotalSeconds));
     }
 }

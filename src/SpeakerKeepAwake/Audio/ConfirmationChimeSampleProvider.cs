@@ -38,7 +38,7 @@ public sealed class ConfirmationChimeSampleProvider : ISampleProvider
         return buffer.Length;
     }
 
-    private static float SampleAt(double seconds)
+    internal static float SampleAt(double seconds)
     {
         if (seconds < 0.22d) return Note(seconds, 0d, 0.22d, 659.25d);
         if (seconds >= 0.28d && seconds < 0.62d) return Note(seconds, 0.28d, 0.62d, 880d);

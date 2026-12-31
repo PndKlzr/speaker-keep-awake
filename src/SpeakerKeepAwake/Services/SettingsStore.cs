@@ -18,6 +18,8 @@ public sealed class SettingsStore(string path) : ISettingsStore
         "SpeakerKeepAwake",
         "settings.json");
 
+    public bool Exists => File.Exists(path);
+
     public AppSettings Load()
     {
         try

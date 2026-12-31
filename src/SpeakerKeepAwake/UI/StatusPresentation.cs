@@ -19,6 +19,11 @@ public sealed record StatusPresentation(string Title, string Detail, StatusTone 
     {
         if (!string.IsNullOrWhiteSpace(error))
         {
+            if (error.StartsWith("inicialização automática:", StringComparison.OrdinalIgnoreCase))
+            {
+                return new("Falha ao configurar a inicialização", error, StatusTone.Error);
+            }
+
             return new("Não foi possível acessar a saída", error, StatusTone.Error);
         }
 
@@ -30,19 +35,19 @@ public sealed record StatusPresentation(string Title, string Detail, StatusTone 
                 StatusTone.Neutral),
             KeepAliveStatus.Waiting => new(
                 "Aguardando a saída de áudio",
-                "Conecte o dispositivo ou torne-o a saída padrão",
+                "Conecte a caixa para começar",
                 StatusTone.Waiting),
             KeepAliveStatus.RealAudio => new(
-                "Áudio detectado",
-                "A saída está protegida durante a reprodução",
+                "Tocando agora",
+                "A caixa fica acordada enquanto houver som",
                 StatusTone.Active),
             KeepAliveStatus.KeepingAwake => new(
                 "Mantendo a caixa acordada",
                 FormatCountdown(remaining),
                 StatusTone.Active),
             _ => new(
-                "Monitorando em segundo plano",
-                "A proteção entra em ação quando houver áudio",
+                "Esperando o som",
+                "A caixa pode descansar até alguma coisa tocar",
                 StatusTone.Neutral)
         };
     }

@@ -9,111 +9,120 @@ public sealed class SettingsForm : Form
     private const int DwmUseImmersiveDarkMode = 20;
     private const int DwmCaptionColor = 35;
     private const int DwmTextColor = 36;
+
+    // Medidas em 96 DPI; o WinForms escala tudo junto.
+    private const int WindowWidth = 420;
+    private const int WindowHeight = 640;
+    private const int Margin24 = 24;
+    private const int ContentWidth = WindowWidth - Margin24 * 2;
+    private const int LowerTop = 326;
+
     private readonly IAudioDeviceCatalog _catalog;
-    private readonly ThemePalette _theme = ThemePalette.FromSystem();
-    private readonly ComboBox _device = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ToggleSwitch _onlyDefault = new() { AccessibleName = "Usar somente quando esta for a saída padrão" };
-    private readonly ComboBox _timeout = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ToggleSwitch _startWithWindows = new() { AccessibleName = "Iniciar com o Windows" };
-    private readonly ToggleSwitch _protection = new() { AccessibleName = "Ligar ou desligar proteção" };
-    private readonly ComboBox _signalLevel = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly Label _protectionState = new();
-    private readonly Label _statusDot = new();
-    private readonly Label _statusTitle = new();
-    private readonly Label _statusDetail = new();
+    private readonly ThemePalette _theme;
+    private readonly SpeakerDial _dial;
+    private readonly Label _statusTitle = new() { Name = "statusTitle" };
+    private readonly Label _statusDetail = new() { Name = "statusDetail" };
+    private readonly PillButton _protection;
+    private readonly Panel _settingsView = new();
+    private readonly Card _calibrationView;
+    private readonly DevicePicker _target;
+    private readonly SegmentedControl _timeout;
+    private readonly ToggleSwitch _startWithWindows = new() { Name = "startup", AccessibleName = "Iniciar com o Windows" };
+    private readonly SegmentedControl _signalLevel;
+    private readonly Label _testMessage = new() { Name = "testMessage" };
+    private readonly PillButton _test;
+    private readonly PillButton _heard;
+    private readonly PillButton _notHeard;
     private readonly Label _savedHint = new();
-    private readonly Button _test = new();
-    private readonly Button _save = new();
-    private readonly Button _advancedToggle = new();
-    private readonly RoundedPanel _advancedCard = new();
-    private readonly Panel _advancedBody = new();
-    private readonly Bitmap _brandImage;
+    private readonly ToolTip _tooltip = new();
+
+    private IReadOnlyList<AudioDeviceInfo> _devices = [];
     private AppSettings _settings;
     private bool _allowClose;
     private bool _applyingSettings;
-    private bool _advancedVisible;
+    private bool _calibrationOpen;
     private bool _testing;
     private string? _effectiveDeviceId;
 
-    public SettingsForm(IAudioDeviceCatalog catalog, AppSettings settings)
+    public SettingsForm(IAudioDeviceCatalog catalog, AppSettings settings, ThemePalette? theme = null)
     {
+        _theme = theme ?? ThemePalette.FromSystem();
         _catalog = catalog;
         _settings = settings;
+        _dial = new SpeakerDial(_theme);
+        _protection = new PillButton(_theme, PillStyle.Switch) { Name = "protection" };
+        _calibrationView = new Card(_theme);
+        _target = new DevicePicker(_theme) { Name = "target", AccessibleName = "Qual caixa proteger" };
+        _timeout = new SegmentedControl(_theme) { Name = "timeout", AccessibleName = "Segurar depois que o som parar" };
+        _signalLevel = new SegmentedControl(_theme) { Name = "level", AccessibleName = "Força do sinal" };
+        _test = new PillButton(_theme, PillStyle.Primary);
+        _heard = new PillButton(_theme, PillStyle.Primary) { Text = "Sim, inteiro" };
+        _notHeard = new PillButton(_theme) { Text = "Não, aumentar" };
 
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "Speaker Keep Awake";
-        ClientSize = new Size(620, 665);
-        MinimumSize = new Size(636, 704);
+        ClientSize = new Size(WindowWidth, WindowHeight);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        MinimizeBox = true;
-        ShowInTaskbar = true;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScroll = true;
         BackColor = _theme.WindowBackground;
         ForeColor = _theme.PrimaryText;
-        Font = new Font("Segoe UI", 9.5f);
+        Font = Drawing.TextFont(9.75f);
         Icon = AppIcon.Create(32);
-        _brandImage = Icon.ToBitmap();
 
-        ConfigureControls();
+        BuildHero();
+        BuildSettings();
+        BuildCalibration();
+        Place(this, _savedHint, Margin24, 606, ContentWidth, 22);
+        _savedHint.Text = "As mudanças são salvas sozinhas.";
+        _savedHint.TextAlign = ContentAlignment.MiddleCenter;
+        _savedHint.Font = Drawing.TextFont(8.5f);
+        _savedHint.ForeColor = _theme.SecondaryText;
+        ResumeLayout(performLayout: false);
 
-        var content = new FlowLayoutPanel
+        _protection.Click += (_, _) =>
         {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true,
-            Padding = new Padding(24, 20, 24, 20),
-            BackColor = _theme.WindowBackground
+            Commit(_settings with { Enabled = !_settings.Enabled });
+            UpdateProtectionButton();
         };
-
-        content.Controls.Add(CreateHeader());
-        content.Controls.Add(CreateStatusCard());
-        content.Controls.Add(CreateOutputCard());
-        content.Controls.Add(CreateBehaviorCard());
-        content.Controls.Add(CreateAdvancedCard());
-        content.Controls.Add(CreateFooter());
-        Controls.Add(content);
-
-        _protection.CheckedChanged += (_, _) =>
+        _startWithWindows.CheckedChanged += (_, _) => Commit(_settings with { StartWithWindows = _startWithWindows.Checked });
+        _timeout.SelectedIndexChanged += (_, _) =>
         {
-            if (!_applyingSettings) ToggleProtection(_protection.Checked);
+            if (_timeout.SelectedItem is Option<int> option) Commit(_settings with { IdleTimeoutSeconds = option.Value });
         };
-        _onlyDefault.CheckedChanged += (_, _) =>
+        _signalLevel.SelectedIndexChanged += (_, _) =>
         {
-            if (_applyingSettings) return;
-            UpdateOutputModeVisual();
-            ReloadDevices(restoreManualSelection: !_onlyDefault.Checked);
+            if (_signalLevel.SelectedItem is Option<SignalLevel> option) Commit(_settings with { SignalLevel = option.Value });
         };
-        _save.Click += (_, _) => SaveFromUi();
-        _test.Click += (_, _) => RequestTest();
-        _advancedToggle.Click += (_, _) => SetAdvancedVisible(!_advancedVisible);
+        _target.SelectedIndexChanged += (_, _) =>
+        {
+            if (_target.SelectedItem is not Option<string?> option) return;
+            Commit(option.Value is null
+                ? _settings with { OnlyWhenDefault = true }
+                : _settings with { OnlyWhenDefault = false, SelectedDeviceId = option.Value });
+        };
+        _target.DropDownOpening += (_, _) => ReloadDevices();
+        _test.Click += (_, _) =>
+        {
+            if (_testing) StopTestRequested?.Invoke();
+            else RequestTest();
+        };
+        _heard.Click += (_, _) => AnswerTest(true);
+        _notHeard.Click += (_, _) => AnswerTest(false);
+
         Activated += (_, _) => ReloadDevices();
-        Resize += HandleResize;
         FormClosing += HandleFormClosing;
 
         ApplySettings(settings);
-        SetAdvancedVisible(false);
+        SetCalibrationOpen(false);
     }
 
-    public event Action<AppSettings>? SettingsSaved;
+    public event Action<AppSettings>? SettingsChanged;
     public event Action<string, SignalLevel>? TestRequested;
     public event Action? StopTestRequested;
-
-    public void UpdateEffectiveDevice(string? deviceId)
-    {
-        if (!_onlyDefault.Checked) return;
-
-        var selectedId = (_device.SelectedItem as AudioDeviceInfo)?.Id;
-        if (string.Equals(_effectiveDeviceId, deviceId, StringComparison.Ordinal) &&
-            string.Equals(selectedId, deviceId, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _effectiveDeviceId = deviceId;
-        ReloadDevices();
-    }
 
     public void ApplySettings(AppSettings settings)
     {
@@ -121,16 +130,165 @@ public sealed class SettingsForm : Form
         try
         {
             _settings = settings;
-            _onlyDefault.Checked = settings.OnlyWhenDefault;
             _startWithWindows.Checked = settings.StartWithWindows;
-            _protection.Checked = settings.Enabled;
-            UpdateProtectionVisual(settings.Enabled);
-            UpdateOutputModeVisual();
-            _timeout.SelectedItem = _timeout.Items.Cast<TimeoutOption>()
-                .First(option => option.Seconds == settings.IdleTimeoutSeconds);
-            _signalLevel.SelectedItem = _signalLevel.Items.Cast<SignalOption>()
-                .First(option => option.Level == settings.SignalLevel);
-            ReloadDevices();
+            Select(_timeout, settings.IdleTimeoutSeconds);
+            Select(_signalLevel, settings.SignalLevel);
+            UpdateProtectionButton();
+        }
+        finally
+        {
+            _applyingSettings = false;
+        }
+
+        ReloadDevices();
+    }
+
+    public void UpdateEffectiveDevice(string? deviceId)
+    {
+        if (string.Equals(_effectiveDeviceId, deviceId, StringComparison.Ordinal)) return;
+
+        _effectiveDeviceId = deviceId;
+        if (deviceId is not null && _devices.All(device => device.Id != deviceId)) ReloadDevices();
+    }
+
+    public void UpdateStatus(KeepAliveStatus status, string? error, TimeSpan? remaining = null)
+    {
+        var presentation = StatusPresentation.Create(status, error, remaining);
+        var name = _devices.FirstOrDefault(device => device.Id == _effectiveDeviceId)?.Name;
+        var showName = name is not null && presentation.Tone != StatusTone.Error
+            && status is not (KeepAliveStatus.Disabled or KeepAliveStatus.Waiting);
+
+        if (presentation.Tone == StatusTone.Error) _dial.Show(DialState.Error);
+        else if (status == KeepAliveStatus.KeepingAwake && remaining is { } left)
+            _dial.Show(DialState.Holding,
+                (float)(left.TotalSeconds / _settings.IdleTimeoutSeconds),
+                Countdown((int)Math.Ceiling(left.TotalSeconds)));
+        else _dial.Show(status switch
+        {
+            KeepAliveStatus.RealAudio or KeepAliveStatus.KeepingAwake => DialState.Playing,
+            KeepAliveStatus.Disabled => DialState.Off,
+            KeepAliveStatus.Waiting => DialState.Waiting,
+            _ => DialState.Resting
+        });
+
+        // A contagem já está no mostrador; aqui vai o motivo dela.
+        var detail = presentation.Tone != StatusTone.Error && status == KeepAliveStatus.KeepingAwake
+            ? "O som parou, mas o sinal continua ligado"
+            : presentation.Detail;
+        ShowStatus(presentation.Title, showName ? $"{detail}\nSaída: {name}" : detail,
+            presentation.Tone == StatusTone.Error ? _theme.Danger : _theme.PrimaryText);
+    }
+
+    public void ShowSaved() => _savedHint.Text = "✓ Salvo";
+
+    public void SetTesting(bool testing, int secondsRemaining = 0)
+    {
+        var wasTesting = _testing;
+        _testing = testing;
+        _test.Text = testing
+            ? secondsRemaining > 0 ? $"Cancelar teste ({secondsRemaining} s)" : "Cancelar teste"
+            : "Tocar teste";
+        _test.Style = testing ? PillStyle.Secondary : PillStyle.Primary;
+
+        if (testing) ShowAnswers(false);
+        else if (wasTesting) _testMessage.Text = "Teste interrompido.";
+    }
+
+    public void UpdateTestStatus(ProtectionTestState state)
+    {
+        _testMessage.Text = state.Phase switch
+        {
+            ProtectionTestPhase.FirstSound => "Primeiro som. Ele só serve para acordar a caixa.",
+            ProtectionTestPhase.Pause => "Agora silêncio. O segundo som vem no fim da contagem.",
+            _ => "Ouça agora: este é o segundo som."
+        };
+        if (state.Phase == ProtectionTestPhase.Pause)
+            _dial.Show(DialState.Holding,
+                (float)(state.SecondsRemaining / ProtectionTestTimeline.PauseDuration.TotalSeconds),
+                Countdown(state.SecondsRemaining));
+        else _dial.Show(DialState.Playing);
+        ShowStatus("Testando o sinal", "Não toque mais nada até o fim do teste", _theme.PrimaryText);
+    }
+
+    /// <summary>Chamado quando o teste termina sozinho.</summary>
+    public void AskTestResult()
+    {
+        _testMessage.Text = "O segundo som saiu inteiro, sem cortar o começo?";
+        ShowAnswers(true);
+    }
+
+    public void AnswerTest(bool heardBothChimes)
+    {
+        ShowAnswers(false);
+        if (heardBothChimes)
+        {
+            _testMessage.Text = "Pronto. O sinal ficou ajustado.";
+        }
+        else if (_settings.SignalLevel == SignalLevel.High)
+        {
+            _testMessage.Text = "O sinal já está no máximo. Confira o volume e a conexão da caixa.";
+        }
+        else
+        {
+            Select(_signalLevel, _settings.SignalLevel + 1);
+            RequestTest();
+        }
+    }
+
+    public void AllowClose() => _allowClose = true;
+
+    private void Commit(AppSettings settings)
+    {
+        if (_applyingSettings || settings == _settings) return;
+        _settings = settings;
+        SettingsChanged?.Invoke(settings);
+    }
+
+    private void RequestTest()
+    {
+        string? deviceId;
+        try
+        {
+            deviceId = _settings.OnlyWhenDefault ? _catalog.GetDefaultDeviceId() : _settings.SelectedDeviceId;
+            if (deviceId is null || !_catalog.IsDevicePresent(deviceId))
+            {
+                _testMessage.Text = "Conecte a caixa antes de testar.";
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            _testMessage.Text = $"Não foi possível acessar a caixa: {exception.Message}";
+            return;
+        }
+
+        TestRequested?.Invoke(deviceId, _settings.SignalLevel);
+    }
+
+    private void ReloadDevices()
+    {
+        try
+        {
+            _devices = _catalog.GetActiveDevices();
+        }
+        catch (Exception exception)
+        {
+            UpdateStatus(KeepAliveStatus.Waiting, $"Não foi possível listar as saídas: {exception.Message}");
+            return;
+        }
+
+        var options = new List<object> { new Option<string?>(null, "Automático: a saída atual do Windows") };
+        options.AddRange(_devices.Select(device => new Option<string?>(device.Id, $"Sempre: {device.Name}")));
+        var fixedId = _settings.OnlyWhenDefault ? null : _settings.SelectedDeviceId;
+        if (fixedId is not null && _devices.All(device => device.Id != fixedId))
+            options.Add(new Option<string?>(fixedId, "Sempre: caixa escolhida (desconectada)"));
+
+        _applyingSettings = true;
+        try
+        {
+            _target.SetItems(options);
+            if (_settings.OnlyWhenDefault) _target.SelectedIndex = 0;
+            else if (fixedId is not null) Select(_target, fixedId);
         }
         finally
         {
@@ -138,490 +296,178 @@ public sealed class SettingsForm : Form
         }
     }
 
-    public void UpdateStatus(KeepAliveStatus status, string? error, TimeSpan? remaining = null)
+    private static void Select<T>(ChoiceControl control, T value) =>
+        control.SelectedItem = control.Items.OfType<Option<T>>()
+            .FirstOrDefault(option => EqualityComparer<T>.Default.Equals(option.Value, value));
+
+    private static string Countdown(int seconds) => $"{seconds / 60}:{seconds % 60:00}";
+
+    private void ShowStatus(string title, string detail, Color titleColor)
     {
-        var presentation = StatusPresentation.Create(status, error, remaining);
-        _statusTitle.Text = presentation.Title;
-        _statusDetail.Text = presentation.Detail;
-        _statusDot.ForeColor = presentation.Tone switch
+        _statusTitle.ForeColor = titleColor;
+        _statusTitle.Text = title;
+        if (_statusDetail.Text == detail) return;
+        _statusDetail.Text = detail;
+        _tooltip.SetToolTip(_statusDetail, detail);
+        _dial.AccessibleName = $"{title}. {detail}";
+    }
+
+    private void UpdateProtectionButton()
+    {
+        _protection.Text = _settings.Enabled ? "Proteção ligada" : "Proteção desligada";
+        _protection.AccessibleName = _settings.Enabled ? "Desligar proteção" : "Ligar proteção";
+        _protection.On = _settings.Enabled;
+        _protection.Invalidate();
+    }
+
+    private void ShowAnswers(bool visible)
+    {
+        _heard.Visible = visible;
+        _notHeard.Visible = visible;
+        _test.Top = visible ? _heard.Bottom + _heard.Height / 4 : _heard.Top;
+        if (visible)
         {
-            StatusTone.Active => _theme.IsDark ? Color.FromArgb(108, 203, 95) : Color.FromArgb(16, 124, 65),
-            StatusTone.Waiting => _theme.IsDark ? Color.FromArgb(255, 185, 0) : Color.FromArgb(157, 93, 0),
-            StatusTone.Error => _theme.IsDark ? Color.FromArgb(255, 110, 100) : Color.FromArgb(196, 43, 28),
-            _ => _theme.SecondaryText
-        };
-    }
-
-    public void ShowSaved()
-    {
-        _savedHint.Text = "✓ Alterações salvas";
-        _savedHint.ForeColor = _theme.IsDark ? Color.FromArgb(108, 203, 95) : Color.FromArgb(16, 124, 65);
-    }
-
-    public void SetTesting(bool testing, int secondsRemaining = 0)
-    {
-        _testing = testing;
-        _test.Text = testing
-            ? secondsRemaining > 0 ? $"Cancelar teste  ·  {secondsRemaining}s" : "Cancelar teste"
-            : "Testar proteção";
-        _test.BackColor = testing ? _theme.WindowBackground : _theme.FieldBackground;
-    }
-
-    public void UpdateTestStatus(ProtectionTestState state)
-    {
-        _statusDot.ForeColor = _theme.Accent;
-        if (state.Phase == ProtectionTestPhase.Confirmation)
-        {
-            _statusTitle.Text = "Ouça agora";
-            _statusDetail.Text = "Você deve ouvir dois toques completos.";
-            return;
+            _test.Text = "Tocar de novo";
+            _test.Style = PillStyle.Secondary;
         }
-
-        _statusTitle.Text = "Testando proteção";
-        _statusDetail.Text = $"Mantendo a caixa ativa · aviso em {state.SecondsRemaining}s";
     }
 
-    public void AllowClose() => _allowClose = true;
-
-    private void ConfigureControls()
+    private void SetCalibrationOpen(bool open)
     {
-        ConfigureCombo(_device);
-        ConfigureCombo(_timeout);
-        ConfigureCombo(_signalLevel);
+        if (!open && _testing) StopTestRequested?.Invoke();
 
-        _timeout.Items.AddRange(new object[]
-        {
-            new TimeoutOption(15, "15 segundos"),
-            new TimeoutOption(30, "30 segundos"),
-            new TimeoutOption(60, "1 minuto"),
-            new TimeoutOption(120, "2 minutos"),
-            new TimeoutOption(300, "5 minutos")
-        });
-        _timeout.DisplayMember = nameof(TimeoutOption.Label);
+        _calibrationOpen = open;
+        _calibrationView.Visible = open;
+        _settingsView.Visible = !open;
+        if (!open) return;
 
-        _signalLevel.Items.AddRange(new object[]
-        {
-            new SignalOption(SignalLevel.Minimum, "Muito suave"),
-            new SignalOption(SignalLevel.Low, "Suave"),
-            new SignalOption(SignalLevel.Medium, "Forte"),
-            new SignalOption(SignalLevel.High, "Muito forte")
-        });
-        _signalLevel.DisplayMember = nameof(SignalOption.Label);
+        ShowAnswers(false);
+        _test.Text = "Tocar teste";
+        _test.Style = PillStyle.Primary;
+        _testMessage.Text = "Toca um som, fica 12 segundos em silêncio e toca de novo.";
+    }
 
-        StyleButton(_save, "Salvar alterações", primary: true);
-        StyleButton(_test, "Testar proteção", primary: false);
-        StyleButton(_advancedToggle, "Ajuste fino   ▾", primary: false);
-        _advancedToggle.Dock = DockStyle.Top;
-        _advancedToggle.TextAlign = ContentAlignment.MiddleLeft;
-        _advancedToggle.Height = 36;
+    private void BuildHero()
+    {
+        Place(this, _dial, (WindowWidth - 272) / 2, 18, 272, 176);
 
-        _statusDot.Text = "●";
-        _statusDot.Font = new Font("Segoe UI", 17f);
-        _statusDot.AutoSize = true;
-        _statusDot.Anchor = AnchorStyles.Left;
+        Place(this, _statusTitle, Margin24, 202, ContentWidth, 32);
+        _statusTitle.Font = Drawing.DisplayFont(16f);
+        _statusTitle.TextAlign = ContentAlignment.MiddleCenter;
 
-        _statusTitle.AutoSize = true;
-        _statusTitle.Font = new Font("Segoe UI Semibold", 12f, FontStyle.Bold);
-        _statusTitle.ForeColor = _theme.PrimaryText;
-        _statusDetail.AutoSize = true;
+        Place(this, _statusDetail, Margin24, 234, ContentWidth, 38);
         _statusDetail.ForeColor = _theme.SecondaryText;
+        _statusDetail.TextAlign = ContentAlignment.TopCenter;
+        _statusDetail.AutoEllipsis = true;
 
-        _protectionState.AutoSize = true;
-        _protectionState.ForeColor = _theme.SecondaryText;
-        _protectionState.Anchor = AnchorStyles.Right;
-
-        _savedHint.AutoSize = true;
-        _savedHint.Anchor = AnchorStyles.Left;
-        _savedHint.ForeColor = _theme.SecondaryText;
-
-        foreach (var toggle in new[] { _protection, _onlyDefault, _startWithWindows })
-        {
-            toggle.CheckedColor = _theme.Accent;
-            toggle.UncheckedColor = _theme.ToggleOff;
-            toggle.BackColor = _theme.CardBackground;
-        }
-
-        _advancedBody.BackColor = _theme.CardBackground;
+        Place(this, _protection, (WindowWidth - 196) / 2, 278, 196, 36);
     }
 
-    private Control CreateHeader()
+    private void BuildSettings()
     {
-        var header = new TableLayoutPanel
+        Place(this, _settingsView, Margin24, LowerTop, ContentWidth, 276);
+
+        var card = new Card(_theme) { Separators = [82, 164] };
+        Place(_settingsView, card, 0, 0, ContentWidth, 210);
+
+        Place(card, Caption("Caixa"), 16, 12, 200, 20);
+        Place(card, _target, 16, 36, ContentWidth - 32, 36);
+
+        Place(card, Caption("Segurar depois que o som parar"), 16, 94, ContentWidth - 32, 20);
+        _timeout.SetItems(new object[]
         {
-            Width = 552,
-            Height = 62,
-            Margin = new Padding(0, 0, 0, 10),
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = _theme.WindowBackground
+            new Option<int>(15, "15 s"), new Option<int>(30, "30 s"), new Option<int>(60, "1 min"),
+            new Option<int>(120, "2 min"), new Option<int>(300, "5 min")
+        });
+        Place(card, _timeout, 16, 118, ContentWidth - 32, 34);
+
+        Place(card, Caption("Iniciar com o Windows"), 16, 177, 240, 20);
+        _startWithWindows.CheckedColor = _theme.Accent;
+        _startWithWindows.UncheckedColor = _theme.ToggleOff;
+        _startWithWindows.BackColor = _theme.CardBackground;
+        Place(card, _startWithWindows, ContentWidth - 62, 175, 46, 24);
+
+        var adjust = new PillButton(_theme, PillStyle.Row)
+        {
+            Name = "adjust",
+            Text = "Ajustar o sinal",
+            Detail = "Se o começo do som corta, teste aqui"
         };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-        var icon = new PictureBox
-        {
-            Image = _brandImage,
-            SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(42, 42),
-            Anchor = AnchorStyles.Left
-        };
-        header.Controls.Add(icon, 0, 0);
-
-        var text = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        text.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
-        text.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
-        text.Controls.Add(new Label
-        {
-            Text = "Speaker Keep Awake",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
-            Font = new Font("Segoe UI Semibold", 18f, FontStyle.Bold),
-            ForeColor = _theme.PrimaryText
-        }, 0, 0);
-        text.Controls.Add(new Label
-        {
-            Text = "Evita cortes de áudio em caixas Bluetooth",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Top,
-            ForeColor = _theme.SecondaryText
-        }, 0, 1);
-        header.Controls.Add(text, 1, 0);
-        return header;
+        adjust.Click += (_, _) => SetCalibrationOpen(true);
+        Place(_settingsView, adjust, 0, 218, ContentWidth, 58);
     }
 
-    private Control CreateStatusCard()
+    private void BuildCalibration()
     {
-        var card = CreateCard(100);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(_statusDot, 0, 0);
+        Place(this, _calibrationView, Margin24, LowerTop, ContentWidth, 276);
 
-        var text = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        text.RowStyles.Add(new RowStyle(SizeType.Percent, 52));
-        text.RowStyles.Add(new RowStyle(SizeType.Percent, 48));
-        text.Controls.Add(_statusTitle, 0, 0);
-        text.Controls.Add(_statusDetail, 0, 1);
-        layout.Controls.Add(text, 1, 0);
+        var heading = Caption("Ajuste do sinal");
+        heading.Font = Drawing.DisplayFont(12f);
+        Place(_calibrationView, heading, 16, 16, 220, 26);
+        var back = new PillButton(_theme, PillStyle.Link) { Text = "Voltar" };
+        back.Click += (_, _) => SetCalibrationOpen(false);
+        Place(_calibrationView, back, ContentWidth - 90, 13, 78, 32);
 
-        var protection = new FlowLayoutPanel
+        _testMessage.ForeColor = _theme.SecondaryText;
+        Place(_calibrationView, _testMessage, 16, 50, ContentWidth - 32, 44);
+
+        Place(_calibrationView, Caption("Força do sinal"), 16, 102, 200, 20);
+        _signalLevel.SetItems(new object[]
         {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            Padding = new Padding(0, 15, 0, 0)
-        };
-        protection.Controls.Add(_protection);
-        protection.Controls.Add(_protectionState);
-        layout.Controls.Add(protection, 2, 0);
-        card.Controls.Add(layout);
-        return card;
+            new Option<SignalLevel>(SignalLevel.Minimum, "Muito suave"),
+            new Option<SignalLevel>(SignalLevel.Low, "Suave"),
+            new Option<SignalLevel>(SignalLevel.Medium, "Forte"),
+            new Option<SignalLevel>(SignalLevel.High, "Muito forte")
+        });
+        Place(_calibrationView, _signalLevel, 16, 126, ContentWidth - 32, 34);
+
+        var half = (ContentWidth - 42) / 2;
+        Place(_calibrationView, _notHeard, 16, 178, half, 38);
+        Place(_calibrationView, _heard, 26 + half, 178, half, 38);
+        Place(_calibrationView, _test, 16, 178, ContentWidth - 32, 38);
     }
 
-    private Control CreateOutputCard()
-    {
-        var card = CreateCard(148);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(CreateSectionTitle("Saída de áudio"), 0, 0);
-
-        var deviceRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        deviceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        deviceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
-        deviceRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _device.Dock = DockStyle.Fill;
-        deviceRow.Controls.Add(_device, 0, 0);
-        var refresh = new Button();
-        StyleButton(refresh, "Atualizar", primary: false);
-        refresh.Dock = DockStyle.Fill;
-        refresh.Margin = new Padding(8, 0, 0, 4);
-        refresh.Click += (_, _) => ReloadDevices();
-        deviceRow.Controls.Add(refresh, 1, 0);
-        layout.Controls.Add(deviceRow, 0, 1);
-        layout.Controls.Add(CreateSwitchRow(
-            "Usar somente quando for a saída padrão",
-            "Recomendado para não enviar sinal ao dispositivo errado",
-            _onlyDefault), 0, 2);
-        card.Controls.Add(layout);
-        return card;
-    }
-
-    private Control CreateBehaviorCard()
-    {
-        var card = CreateCard(154);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(CreateSectionTitle("Comportamento"), 0, 0);
-
-        var timeoutRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        timeoutRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        timeoutRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
-        timeoutRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        timeoutRow.Controls.Add(CreateSettingText("Depois que o áudio parar", "Tempo até desligar o sinal"), 0, 0);
-        _timeout.Dock = DockStyle.Fill;
-        _timeout.Margin = new Padding(0, 7, 0, 7);
-        timeoutRow.Controls.Add(_timeout, 1, 0);
-        layout.Controls.Add(timeoutRow, 0, 1);
-        layout.Controls.Add(CreateSwitchRow(
-            "Iniciar com o Windows",
-            "Mantém a proteção disponível sem precisar abrir o app",
-            _startWithWindows), 0, 2);
-        card.Controls.Add(layout);
-        return card;
-    }
-
-    private Control CreateAdvancedCard()
-    {
-        _advancedCard.Width = 552;
-        _advancedCard.Height = 52;
-        _advancedCard.Margin = new Padding(0, 0, 0, 10);
-        _advancedCard.Padding = new Padding(16, 8, 16, 12);
-        _advancedCard.BackColor = _theme.CardBackground;
-        _advancedCard.BorderColor = _theme.Border;
-        _advancedCard.Controls.Add(_advancedToggle);
-
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3 };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(CreateSettingText(
-            "Força do sinal",
-            "Use o menor nível que mantenha a caixa acordada"), 0, 0);
-        _signalLevel.Dock = DockStyle.Top;
-        _signalLevel.Margin = new Padding(0, 6, 0, 0);
-        layout.Controls.Add(_signalLevel, 1, 0);
-        var testExplanation = new Label
-        {
-            Text = "Mantém a saída ativa por 8 segundos e toca dois avisos. Se saírem inteiros, funcionou.",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            ForeColor = _theme.SecondaryText,
-            Font = new Font("Segoe UI", 8.5f)
-        };
-        layout.Controls.Add(testExplanation, 0, 1);
-        layout.SetColumnSpan(testExplanation, 2);
-        _test.Dock = DockStyle.Right;
-        _test.Width = 150;
-        layout.Controls.Add(_test, 1, 2);
-
-        _advancedBody.Dock = DockStyle.Bottom;
-        _advancedBody.Height = 130;
-        _advancedBody.Padding = new Padding(0, 8, 0, 0);
-        _advancedBody.Controls.Add(layout);
-        _advancedCard.Controls.Add(_advancedBody);
-        return _advancedCard;
-    }
-
-    private Control CreateFooter()
-    {
-        var footer = new TableLayoutPanel
-        {
-            Width = 552,
-            Height = 44,
-            Margin = new Padding(0),
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = _theme.WindowBackground
-        };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 154));
-        footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        footer.Controls.Add(_savedHint, 0, 0);
-        _save.Dock = DockStyle.Fill;
-        footer.Controls.Add(_save, 1, 0);
-        return footer;
-    }
-
-    private RoundedPanel CreateCard(int height) => new()
-    {
-        Width = 552,
-        Height = height,
-        Margin = new Padding(0, 0, 0, 10),
-        Padding = new Padding(18, 14, 18, 14),
-        BackColor = _theme.CardBackground,
-        BorderColor = _theme.Border
-    };
-
-    private Label CreateSectionTitle(string text) => new()
+    private static Label Caption(string text) => new()
     {
         Text = text,
-        AutoSize = true,
-        Font = new Font("Segoe UI Semibold", 11f, FontStyle.Bold),
-        ForeColor = _theme.PrimaryText,
-        Anchor = AnchorStyles.Left
+        Font = Drawing.StrongFont(9.75f),
+        TextAlign = ContentAlignment.MiddleLeft,
+        UseMnemonic = false
     };
 
-    private Control CreateSettingText(string title, string detail)
+    private static void Place(Control parent, Control child, int x, int y, int width, int height)
     {
-        var text = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        text.RowStyles.Add(new RowStyle(SizeType.Percent, 54));
-        text.RowStyles.Add(new RowStyle(SizeType.Percent, 46));
-        text.Controls.Add(new Label
+        child.Margin = Padding.Empty;
+        child.SetBounds(x, y, width, height);
+        parent.Controls.Add(child);
+    }
+
+    /// <summary>
+    /// Se a janela está mesmo à vista. Não dá para perguntar se ela tem o foco: o próprio clique
+    /// no ícone da bandeja já o tirou dela.
+    /// </summary>
+    public bool IsInView()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) return false;
+        return new[] { 4, 2 }.All(part =>
         {
-            Text = title,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
-            ForeColor = _theme.PrimaryText
-        }, 0, 0);
-        text.Controls.Add(new Label
-        {
-            Text = detail,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Top,
-            ForeColor = _theme.SecondaryText,
-            Font = new Font("Segoe UI", 8.5f)
-        }, 0, 1);
-        return text;
+            var point = PointToScreen(new Point(ClientSize.Width / 2, ClientSize.Height / part));
+            return GetAncestor(WindowFromPoint(point), RootWindow) == Handle;
+        });
     }
 
-    private Control CreateSwitchRow(string title, string detail, ToggleSwitch toggle)
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
-        var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
-        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        row.Controls.Add(CreateSettingText(title, detail), 0, 0);
-        toggle.Anchor = AnchorStyles.Right;
-        row.Controls.Add(toggle, 1, 0);
-        return row;
-    }
-
-    private static void ConfigureCombo(ComboBox combo)
-    {
-        combo.Font = new Font("Segoe UI", 9.5f);
-        combo.FlatStyle = FlatStyle.System;
-        combo.IntegralHeight = false;
-        combo.Height = 32;
-    }
-
-    private void StyleButton(Button button, string text, bool primary)
-    {
-        button.Text = text;
-        button.Height = 36;
-        button.AutoSize = false;
-        button.Cursor = Cursors.Hand;
-        button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderSize = primary ? 0 : 1;
-        button.FlatAppearance.BorderColor = _theme.Border;
-        button.BackColor = primary ? _theme.Accent : _theme.FieldBackground;
-        button.ForeColor = primary
-            ? (_theme.IsDark ? Color.FromArgb(20, 20, 20) : Color.White)
-            : _theme.PrimaryText;
-        button.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
-    }
-
-    private void ReloadDevices(bool restoreManualSelection = false)
-    {
-        var selectedId = _onlyDefault.Checked
-            ? _effectiveDeviceId
-            : restoreManualSelection
-                ? _settings.SelectedDeviceId
-                : (_device.SelectedItem as AudioDeviceInfo)?.Id ?? _settings.SelectedDeviceId;
-        try
-        {
-            var devices = _catalog.GetActiveDevices();
-            _device.DataSource = devices.ToList();
-            _device.DisplayMember = nameof(AudioDeviceInfo.Name);
-            _device.SelectedItem = devices.FirstOrDefault(item => item.Id == selectedId);
-        }
-        catch (Exception exception)
-        {
-            UpdateStatus(KeepAliveStatus.Waiting, $"Não foi possível listar as saídas: {exception.Message}");
-        }
-    }
-
-    private void SaveFromUi()
-    {
-        var selected = _device.SelectedItem as AudioDeviceInfo;
-        if (selected is null && !_onlyDefault.Checked)
-        {
-            MessageBox.Show(this, "Escolha uma saída de áudio.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        _settings = _settings with
-        {
-            SelectedDeviceId = _onlyDefault.Checked
-                ? _settings.SelectedDeviceId
-                : selected?.Id ?? _settings.SelectedDeviceId,
-            OnlyWhenDefault = _onlyDefault.Checked,
-            IdleTimeoutSeconds = ((TimeoutOption)_timeout.SelectedItem!).Seconds,
-            StartWithWindows = _startWithWindows.Checked,
-            Enabled = _settings.Enabled,
-            SignalLevel = ((SignalOption)_signalLevel.SelectedItem!).Level
-        };
-        SettingsSaved?.Invoke(_settings);
-    }
-
-    private void RequestTest()
-    {
-        if (_testing)
-        {
-            StopTestRequested?.Invoke();
-            return;
-        }
-
-        if (_device.SelectedItem is not AudioDeviceInfo selected)
-        {
-            MessageBox.Show(this, "Escolha uma saída de áudio para testar.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        var level = ((SignalOption)_signalLevel.SelectedItem!).Level;
-        _settings = _settings with
-        {
-            SelectedDeviceId = _onlyDefault.Checked ? _settings.SelectedDeviceId : selected.Id,
-            SignalLevel = level
-        };
-        SettingsSaved?.Invoke(_settings);
-        TestRequested?.Invoke(selected.Id, level);
-    }
-
-    private void SetAdvancedVisible(bool visible)
-    {
-        _advancedVisible = visible;
-        _advancedBody.Visible = visible;
-        _advancedCard.Height = visible ? 190 : 52;
-        _advancedToggle.Text = visible ? "Ajuste fino   ▴" : "Ajuste fino   ▾";
-        var desiredHeight = visible ? 806 : 665;
-        var availableHeight = Screen.FromControl(this).WorkingArea.Height - 60;
-        ClientSize = new Size(ClientSize.Width, Math.Min(desiredHeight, availableHeight));
-    }
-
-    private void ToggleProtection(bool enabled)
-    {
-        _settings = _settings with { Enabled = enabled };
-        UpdateProtectionVisual(enabled);
-        SettingsSaved?.Invoke(_settings);
-    }
-
-    private void UpdateProtectionVisual(bool enabled)
-    {
-        _protectionState.Text = enabled ? "Ligada" : "Desligada";
-        _protectionState.ForeColor = enabled
-            ? (_theme.IsDark ? Color.FromArgb(108, 203, 95) : Color.FromArgb(16, 124, 65))
-            : _theme.SecondaryText;
-    }
-
-    private void UpdateOutputModeVisual()
-    {
-        _device.Enabled = !_onlyDefault.Checked;
-    }
-
-    private void HandleResize(object? sender, EventArgs eventArgs)
-    {
-        if (WindowState != FormWindowState.Minimized) return;
+        if (keyData != Keys.Escape) return base.ProcessCmdKey(ref message, keyData);
         Hide();
-        WindowState = FormWindowState.Normal;
+        return true;
+    }
+
+    // Guardar a janela encerra o ajuste, para nenhum teste ficar tocando escondido.
+    protected override void OnVisibleChanged(EventArgs eventArgs)
+    {
+        base.OnVisibleChanged(eventArgs);
+        if (!Visible && _calibrationOpen) SetCalibrationOpen(false);
     }
 
     private void HandleFormClosing(object? sender, FormClosingEventArgs eventArgs)
@@ -633,13 +479,18 @@ public sealed class SettingsForm : Form
         }
     }
 
+    protected override void OnLoad(EventArgs eventArgs)
+    {
+        base.OnLoad(eventArgs);
+        var available = Screen.FromControl(this).WorkingArea.Height - 60;
+        if (ClientSize.Height > available) ClientSize = new Size(ClientSize.Width, available);
+    }
+
     protected override void OnHandleCreated(EventArgs eventArgs)
     {
         base.OnHandleCreated(eventArgs);
-        if (!_theme.IsDark) return;
-
-        var enabled = 1;
-        DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref enabled, sizeof(int));
+        var dark = _theme.IsDark ? 1 : 0;
+        DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref dark, sizeof(int));
         var caption = ColorTranslator.ToWin32(_theme.WindowBackground);
         var text = ColorTranslator.ToWin32(_theme.PrimaryText);
         DwmSetWindowAttribute(Handle, DwmCaptionColor, ref caption, sizeof(int));
@@ -648,12 +499,22 @@ public sealed class SettingsForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _brandImage.Dispose();
+        if (disposing) _tooltip.Dispose();
         base.Dispose(disposing);
     }
 
-    private sealed record TimeoutOption(int Seconds, string Label);
-    private sealed record SignalOption(SignalLevel Level, string Label);
+    private sealed record Option<T>(T Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private const uint RootWindow = 2;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int valueSize);

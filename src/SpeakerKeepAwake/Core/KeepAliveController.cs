@@ -18,6 +18,8 @@ public enum KeepAliveStatus
 
 public sealed class KeepAliveController(TimeSpan idleTimeout)
 {
+    public TimeSpan IdleTimeout { get; set; } = idleTimeout;
+
     private DateTimeOffset? _lastRealAudio;
     private bool _hasSeenRealAudio;
     private bool _isKeepingAwake;
@@ -49,10 +51,10 @@ public sealed class KeepAliveController(TimeSpan idleTimeout)
             return SetKeepingAwake(true);
         }
 
-        if (_hasSeenRealAudio && _lastRealAudio is not null && now - _lastRealAudio < idleTimeout)
+        if (_hasSeenRealAudio && _lastRealAudio is not null && now - _lastRealAudio < IdleTimeout)
         {
             Status = KeepAliveStatus.KeepingAwake;
-            RemainingKeepAliveTime = idleTimeout - (now - _lastRealAudio.Value);
+            RemainingKeepAliveTime = IdleTimeout - (now - _lastRealAudio.Value);
             return SetKeepingAwake(true);
         }
 

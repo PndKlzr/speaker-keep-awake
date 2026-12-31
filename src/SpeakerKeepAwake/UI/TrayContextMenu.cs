@@ -60,30 +60,20 @@ public sealed class TrayContextMenu : ContextMenuStrip
         ForeColor = _theme.Border
     };
 
-    private sealed class FluentMenuColorTable(ThemePalette theme) : ProfessionalColorTable
-    {
-        private readonly Color _surface = theme.CardBackground;
-        private readonly Color _hover = theme.IsDark ? Color.FromArgb(58, 58, 58) : Color.FromArgb(232, 240, 248);
-
-        public override Color ToolStripDropDownBackground => _surface;
-        public override Color ImageMarginGradientBegin => _surface;
-        public override Color ImageMarginGradientMiddle => _surface;
-        public override Color ImageMarginGradientEnd => _surface;
-        public override Color MenuItemSelected => _hover;
-        public override Color MenuItemBorder => _hover;
-        public override Color MenuBorder => theme.Border;
-        public override Color SeparatorDark => theme.Border;
-        public override Color SeparatorLight => theme.Border;
-    }
-
     private static class MenuGlyph
     {
         public static Bitmap Open(ThemePalette theme) => Draw(graphics =>
         {
             using var pen = Stroke(theme.PrimaryText);
-            graphics.DrawRectangle(pen, 4.5f, 5.5f, 11f, 9f);
-            graphics.DrawLine(pen, 7f, 3.5f, 17f, 3.5f);
-            graphics.DrawLine(pen, 17f, 3.5f, 17f, 12f);
+            // Controles deslizantes: o mesmo sinal de "ajustes" usado na janela.
+            graphics.DrawLine(pen, 3f, 6.5f, 17f, 6.5f);
+            graphics.DrawLine(pen, 3f, 13.5f, 17f, 13.5f);
+            using var knob = new SolidBrush(theme.CardBackground);
+            foreach (var (x, y) in new[] { (7f, 6.5f), (13f, 13.5f) })
+            {
+                graphics.FillEllipse(knob, x - 2.6f, y - 2.6f, 5.2f, 5.2f);
+                graphics.DrawEllipse(pen, x - 2.6f, y - 2.6f, 5.2f, 5.2f);
+            }
         });
 
         public static Bitmap Protection(ThemePalette theme, bool enabled) => Draw(graphics =>
@@ -131,4 +121,20 @@ public sealed class TrayContextMenu : ContextMenuStrip
             LineJoin = LineJoin.Round
         };
     }
+}
+
+internal sealed class FluentMenuColorTable(ThemePalette theme) : ProfessionalColorTable
+{
+    private readonly Color _surface = theme.CardBackground;
+    private readonly Color _hover = theme.IsDark ? Color.FromArgb(58, 58, 58) : Color.FromArgb(232, 240, 248);
+
+    public override Color ToolStripDropDownBackground => _surface;
+    public override Color ImageMarginGradientBegin => _surface;
+    public override Color ImageMarginGradientMiddle => _surface;
+    public override Color ImageMarginGradientEnd => _surface;
+    public override Color MenuItemSelected => _hover;
+    public override Color MenuItemBorder => _hover;
+    public override Color MenuBorder => theme.Border;
+    public override Color SeparatorDark => theme.Border;
+    public override Color SeparatorLight => theme.Border;
 }

@@ -50,4 +50,18 @@ public sealed class StartupRegistration(string executablePath, IStartupRegistry 
             registry.Delete();
         }
     }
+
+    public void EnsureEnabled(bool enabled)
+    {
+        var currentCommand = registry.Read();
+        if (enabled)
+        {
+            if (string.Equals(currentCommand, Command, StringComparison.OrdinalIgnoreCase)) return;
+            registry.Write(Command);
+        }
+        else if (currentCommand is not null)
+        {
+            registry.Delete();
+        }
+    }
 }
