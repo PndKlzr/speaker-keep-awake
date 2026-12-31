@@ -30,6 +30,20 @@ public sealed class AudioActivityPolicyTests
     }
 
     [Fact]
+    public void FxSoundProcessedCopyOfOwnSignalDoesNotCountAsMediaSession()
+    {
+        AudioSessionSample[] sessions =
+        [
+            new(42, true, 0.8f),
+            new(7, true, 0.8f, IsFxSoundProcessor: true)
+        ];
+
+        var active = AudioActivityPolicy.AnyOtherSessionAudible(sessions, currentProcessId: 42, threshold: 0.0005f);
+
+        Assert.False(active);
+    }
+
+    [Fact]
     public void ActiveButSilentMediaSessionDoesNotCountAsRealAudio()
     {
         AudioSessionSample[] sessions = [new(7, true, 0f)];

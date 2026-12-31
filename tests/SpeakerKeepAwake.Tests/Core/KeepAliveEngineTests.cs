@@ -24,6 +24,59 @@ public sealed class KeepAliveEngineTests
     }
 
     [Fact]
+    public void DefaultOnlyModeMovesProtectionToChangedDefaultEndpoint()
+    {
+        var catalog = new FakeCatalog { DefaultId = "speaker", OtherPresent = true };
+        var monitor = new FakeMonitor { Active = true };
+        using var renderer = new FakeRenderer();
+        using var engine = new KeepAliveEngine(catalog, monitor, renderer);
+        engine.UpdateSettings(AppSettings.Default with { OnlyWhenDefault = true, SelectedDeviceId = "speaker" });
+
+        engine.Tick(Start);
+        catalog.DefaultId = "other";
+        engine.Tick(Start.AddMilliseconds(600));
+
+        Assert.Equal("other", engine.EffectiveDeviceId);
+        Assert.Equal("other", renderer.LastDeviceId);
+        Assert.True(renderer.IsPlaying);
+    }
+
+    [Fact]
+    public void ManualModeKeepsSelectedEndpointWhenDefaultChanges()
+    {
+        var catalog = new FakeCatalog { DefaultId = "other" };
+        var monitor = new FakeMonitor { Active = true };
+        using var renderer = new FakeRenderer();
+        using var engine = new KeepAliveEngine(catalog, monitor, renderer);
+        engine.UpdateSettings(AppSettings.Default with { OnlyWhenDefault = false, SelectedDeviceId = "speaker" });
+
+        engine.Tick(Start);
+
+        Assert.Equal(0, catalog.DefaultCalls);
+        Assert.Equal("speaker", engine.EffectiveDeviceId);
+        Assert.Equal("speaker", renderer.LastDeviceId);
+        Assert.True(renderer.IsPlaying);
+    }
+
+    [Fact]
+    public void DisabledProtectionDoesNotQueryAudioDevicesOrActivity()
+    {
+        var catalog = new FakeCatalog { DefaultId = "speaker" };
+        var monitor = new FakeMonitor { Active = true };
+        using var renderer = new FakeRenderer();
+        using var engine = new KeepAliveEngine(catalog, monitor, renderer);
+        engine.UpdateSettings(AppSettings.Default with { Enabled = false });
+
+        engine.Tick(Start);
+
+        Assert.Equal(0, catalog.DefaultCalls);
+        Assert.Equal(0, catalog.PresenceCalls);
+        Assert.Equal(0, monitor.Calls);
+        Assert.Equal(KeepAliveStatus.Disabled, engine.Status);
+        Assert.False(renderer.IsPlaying);
+    }
+
+    [Fact]
     public void ActiveMediaSessionStartsRendererImmediatelyAndKeepsItRunningThroughSilence()
     {
         var catalog = new FakeCatalog { DefaultId = "speaker" };
@@ -49,7 +102,19 @@ public sealed class KeepAliveEngineTests
         var catalog = new FakeCatalog { DefaultId = "speaker" };
         using var renderer = new FakeRenderer();
         var realAudio = true;
-        var monitor = new FakeMonitor { ActiveProvider = () => realAudio || renderer.IsPlaying };
+        var monitor = new FakeMonitor
+        {
+            ActiveProvider = () =>
+            {
+                AudioSessionSample[] sessions = realAudio
+                    ? [new(7, true, 0.8f)]
+                    : [new(42, true, 0.8f), new(7, true, 0.8f, IsFxSoundProcessor: true)];
+                return AudioActivityPolicy.AnyOtherSessionAudible(
+                    sessions,
+                    currentProcessId: 42,
+                    threshold: 0.0005f);
+            }
+        };
         using var engine = new KeepAliveEngine(catalog, monitor, renderer);
         engine.UpdateSettings(AppSettings.Default with { SelectedDeviceId = "speaker" });
 
@@ -72,13 +137,16 @@ public sealed class KeepAliveEngineTests
         using var engine = new KeepAliveEngine(catalog, monitor, renderer, TimeSpan.FromSeconds(5));
         engine.UpdateSettings(AppSettings.Default with { SelectedDeviceId = "speaker" });
         engine.Tick(Start);
+        Assert.Equal("simulated", engine.LastError);
 
         engine.Tick(Start.AddSeconds(1));
+        Assert.Equal("simulated", engine.LastError);
         engine.Tick(Start.AddSeconds(2));
         engine.Tick(Start.AddSeconds(6));
 
         Assert.Equal(2, renderer.StartCalls);
         Assert.True(renderer.IsPlaying);
+        Assert.Null(engine.LastError);
     }
 
     [Fact]
@@ -96,14 +164,60 @@ public sealed class KeepAliveEngineTests
 
         Assert.Equal(2, monitor.Calls);
         Assert.False(renderer.IsPlaying);
+        Assert.Equal("simulated", engine.LastError);
+    }
+
+    [Fact]
+    public void SuccessfulMonitorPollClearsPreviousError()
+    {
+        var catalog = new FakeCatalog { DefaultId = "speaker" };
+        var monitor = new FakeMonitor { Exception = new InvalidOperationException("simulated") };
+        using var renderer = new FakeRenderer();
+        using var engine = new KeepAliveEngine(catalog, monitor, renderer, TimeSpan.FromSeconds(5));
+        engine.UpdateSettings(AppSettings.Default with { SelectedDeviceId = "speaker" });
+
+        engine.Tick(Start);
+        monitor.Exception = null;
+        engine.Tick(Start.AddSeconds(6));
+
+        Assert.Null(engine.LastError);
+        Assert.Equal(KeepAliveStatus.Monitoring, engine.Status);
+    }
+
+    [Fact]
+    public void MonitorFailureBackoffSkipsRepeatedDeviceQueries()
+    {
+        var catalog = new FakeCatalog { DefaultId = "speaker" };
+        var monitor = new FakeMonitor { Exception = new InvalidOperationException("simulated") };
+        using var renderer = new FakeRenderer();
+        using var engine = new KeepAliveEngine(catalog, monitor, renderer, TimeSpan.FromSeconds(5));
+        engine.UpdateSettings(AppSettings.Default with { SelectedDeviceId = "speaker" });
+
+        engine.Tick(Start);
+        engine.Tick(Start.AddSeconds(1));
+
+        Assert.Equal(1, catalog.PresenceCalls);
+        Assert.Equal(1, monitor.Calls);
     }
 
     private sealed class FakeCatalog : IAudioDeviceCatalog
     {
-        public string? DefaultId { get; init; }
+        public string? DefaultId { get; set; }
+        public bool OtherPresent { get; init; }
+        public int DefaultCalls { get; private set; }
+        public int PresenceCalls { get; private set; }
         public IReadOnlyList<AudioDeviceInfo> GetActiveDevices() => [new("speaker", "Speaker")];
-        public string? GetDefaultDeviceId() => DefaultId;
-        public bool IsDevicePresent(string? deviceId) => deviceId == "speaker";
+        public string? GetDefaultDeviceId()
+        {
+            DefaultCalls++;
+            return DefaultId;
+        }
+
+        public bool IsDevicePresent(string? deviceId)
+        {
+            PresenceCalls++;
+            return deviceId == "speaker" || (deviceId == "other" && OtherPresent);
+        }
         public void Dispose() { }
     }
 
@@ -111,7 +225,7 @@ public sealed class KeepAliveEngineTests
     {
         public bool Active { get; set; }
         public Func<bool>? ActiveProvider { get; init; }
-        public Exception? Exception { get; init; }
+        public Exception? Exception { get; set; }
         public int Calls { get; private set; }
         public bool IsRealAudioActive(string deviceId)
         {

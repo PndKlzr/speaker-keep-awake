@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 
 namespace SpeakerKeepAwake.Audio;
@@ -16,6 +17,7 @@ public interface IAudioDeviceCatalog : IDisposable
 
 public sealed class AudioDeviceCatalog : IAudioDeviceCatalog
 {
+    private const int DeviceNotFoundHResult = unchecked((int)0x80070490);
     private readonly MMDeviceEnumerator _enumerator = new();
 
     public IReadOnlyList<AudioDeviceInfo> GetActiveDevices()
@@ -53,7 +55,7 @@ public sealed class AudioDeviceCatalog : IAudioDeviceCatalog
             using var device = _enumerator.GetDevice(deviceId);
             return device.State == DeviceState.Active;
         }
-        catch
+        catch (COMException exception) when (exception.HResult == DeviceNotFoundHResult)
         {
             return false;
         }

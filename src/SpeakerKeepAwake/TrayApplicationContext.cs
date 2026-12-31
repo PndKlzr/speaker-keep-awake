@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using SpeakerKeepAwake.Audio;
 using SpeakerKeepAwake.Core;
 using SpeakerKeepAwake.Services;
@@ -12,7 +13,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AudioDeviceCatalog _catalog = new();
     private readonly KeepAliveEngine _engine;
     private readonly StartupRegistration _startup;
-    private readonly Icon _appIcon = AppIcon.Create(16);
+    private readonly MonotonicClock _clock = new();
+    // No tamanho que a bandeja usa nesta tela, para não esticar um desenho de 16 px.
+    private readonly Icon _appIcon = AppIcon.Create(Math.Max(16, SystemInformation.SmallIconSize.Width));
     private readonly NotifyIcon _trayIcon;
     private readonly TrayContextMenu _trayMenu;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 200 };
@@ -20,9 +23,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     private AppSettings _settings;
     private KeepAliveRenderer? _testRenderer;
     private ProtectionTestTimeline? _testTimeline;
-    private string? _testDeviceId;
-    private bool _testConfirmationStarted;
+    private string? _startupError;
+    private string? _testError;
     private DateTimeOffset _nextOutputUiSync;
+    private readonly SynchronizationContext _ui;
+    private long _lastTrayClick;
 
     public TrayApplicationContext()
     {
@@ -31,6 +36,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _engine.UpdateSettings(_settings);
         _startup = new StartupRegistration(Application.ExecutablePath, new WindowsStartupRegistry());
         _form = CreateForm();
+        _ui = SynchronizationContext.Current!;
         TryUpdateStartup(_settings.StartWithWindows);
 
         _trayMenu = new TrayContextMenu(ThemePalette.FromSystem(), _settings.Enabled);
@@ -45,18 +51,28 @@ public sealed class TrayApplicationContext : ApplicationContext
             Text = "Speaker Keep Awake — iniciando",
             ContextMenuStrip = _trayMenu
         };
-        _trayIcon.DoubleClick += (_, _) => ShowSettings();
+        _trayIcon.MouseClick += (_, args) =>
+        {
+            if (args.Button == MouseButtons.Left) ToggleSettings();
+        };
 
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
 
-        if (string.IsNullOrWhiteSpace(_settings.SelectedDeviceId)) ShowSettings();
+        var settingsExist = _settingsStore.Exists;
+        if (FirstRunPolicy.ShouldShowSettings(settingsExist, _settings)) ShowSettings();
+        if (!settingsExist)
+        {
+            // Grava os padrões para a janela não reabrir no próximo início.
+            try { _settingsStore.Save(_settings); }
+            catch (Exception exception) { _startupError = $"inicialização automática: {exception.Message}"; }
+        }
     }
 
     private SettingsForm CreateForm()
     {
         var form = new SettingsForm(_catalog, _settings);
-        form.SettingsSaved += SaveSettings;
+        form.SettingsChanged += SaveSettings;
         form.TestRequested += StartTest;
         form.StopTestRequested += StopTest;
         return form;
@@ -64,29 +80,22 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void Tick()
     {
-        var now = DateTimeOffset.Now;
+        var now = _clock.Now;
         if (_testTimeline is not null)
         {
             var state = _testTimeline.GetState(now);
             if (state.Phase == ProtectionTestPhase.Complete)
             {
                 StopTest();
+                _form.AskTestResult();
             }
             else
             {
-                if (state.Phase == ProtectionTestPhase.Confirmation && !_testConfirmationStarted)
+                if (_testRenderer is { IsPlaying: false })
                 {
-                    try
-                    {
-                        _testRenderer!.PlayConfirmation(_testDeviceId!);
-                        _testConfirmationStarted = true;
-                    }
-                    catch (Exception exception)
-                    {
-                        StopTest();
-                        _form.UpdateStatus(KeepAliveStatus.Waiting, $"teste de áudio: {exception.Message}");
-                        return;
-                    }
+                    StopTest();
+                    _testError = "teste de áudio: a reprodução foi interrompida";
+                    return;
                 }
 
                 _form.SetTesting(true, state.SecondsRemaining);
@@ -96,18 +105,20 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         _engine.Tick(now);
-        if (_settings.OnlyWhenDefault && _form.Visible && now >= _nextOutputUiSync)
+        if (_form.Visible && now >= _nextOutputUiSync)
         {
             _form.UpdateEffectiveDevice(_engine.EffectiveDeviceId);
             _nextOutputUiSync = now.AddSeconds(1);
         }
-        _form.UpdateStatus(_engine.Status, _engine.LastError, _engine.RemainingKeepAliveTime);
-        UpdateTray(_engine.Status, _engine.LastError);
+        var error = _testError ?? _engine.LastError ?? _startupError;
+        _form.UpdateStatus(_engine.Status, error, _engine.RemainingKeepAliveTime);
+        UpdateTray(_engine.Status, error);
     }
 
     private void SaveSettings(AppSettings settings)
     {
         StopTest();
+        _testError = null;
         try
         {
             _settingsStore.Save(settings);
@@ -115,7 +126,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings = settings;
             _engine.UpdateSettings(settings);
             _trayMenu.SetProtectionEnabled(settings.Enabled);
-            _form.UpdateStatus(_engine.Status, null);
+            _form.UpdateStatus(_engine.Status, _engine.LastError ?? _startupError);
             _form.ShowSaved();
         }
         catch (Exception exception)
@@ -134,16 +145,16 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void StartTest(string deviceId, SignalLevel level)
     {
         StopTest();
+        _testError = null;
         try
         {
-            _engine.UpdateSettings(_settings);
+            _engine.Pause();
             _testRenderer = new KeepAliveRenderer();
-            _testRenderer.Start(deviceId, level);
-            _testTimeline = new ProtectionTestTimeline(DateTimeOffset.Now);
-            _testDeviceId = deviceId;
-            _testConfirmationStarted = false;
-            _form.SetTesting(true, 8);
-            _form.UpdateTestStatus(_testTimeline.GetState(DateTimeOffset.Now));
+            _testRenderer.StartTest(deviceId, level);
+            var now = _clock.Now;
+            _testTimeline = new ProtectionTestTimeline(now);
+            _form.SetTesting(true, (int)ProtectionTestTimeline.SecondSoundAt.TotalSeconds);
+            _form.UpdateTestStatus(_testTimeline.GetState(now));
         }
         catch (Exception exception)
         {
@@ -157,8 +168,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _testRenderer?.Dispose();
         _testRenderer = null;
         _testTimeline = null;
-        _testDeviceId = null;
-        _testConfirmationStarted = false;
         _form.SetTesting(false);
     }
 
@@ -166,12 +175,32 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         try
         {
-            _startup.SetEnabled(enabled);
+            _startup.EnsureEnabled(enabled);
+            _startupError = null;
         }
         catch (Exception exception)
         {
-            _form.UpdateStatus(KeepAliveStatus.Waiting, $"inicialização automática: {exception.Message}");
+            _startupError = $"inicialização automática: {exception.Message}";
         }
+    }
+
+    public void RequestShowSettings() => _ui.Post(_ => ShowSettings(), null);
+
+    private void ToggleSettings()
+    {
+        // Quem dá clique duplo por hábito não deve abrir e fechar a janela em seguida.
+        var now = Environment.TickCount64;
+        if (now - _lastTrayClick < SystemInformation.DoubleClickTime) return;
+        _lastTrayClick = now;
+
+        if (!_form.IsDisposed && TrayToggle.ShouldHide(
+                _form.Visible, _form.WindowState == FormWindowState.Minimized, _form.IsInView()))
+        {
+            _form.Hide();
+            return;
+        }
+
+        ShowSettings();
     }
 
     private void ShowSettings()
@@ -182,15 +211,17 @@ public sealed class TrayApplicationContext : ApplicationContext
         _form.Show();
         _form.Activate();
         _form.BringToFront();
+        SetForegroundWindow(_form.Handle);
     }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr window);
 
     private void UpdateTray(KeepAliveStatus status, string? error)
     {
-        _trayIcon.Text = status == KeepAliveStatus.KeepingAwake
-            ? "Speaker Keep Awake — mantendo ativo"
-            : status == KeepAliveStatus.RealAudio
-                ? "Speaker Keep Awake — áudio detectado"
-                : "Speaker Keep Awake — monitorando";
+        var presentation = StatusPresentation.Create(status, error, remaining: null);
+        _trayIcon.Text = $"Speaker Keep Awake — {presentation.Title}";
     }
 
     private void Exit()

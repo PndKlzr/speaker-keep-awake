@@ -27,9 +27,12 @@ public sealed class KeepAliveRenderer : IKeepAliveRenderer
             SignalLevels.GetAmplitude(level)));
     }
 
-    public void PlayConfirmation(string deviceId)
+    public void StartTest(string deviceId, SignalLevel level)
     {
-        Start(deviceId, (sampleRate, channels) => new ConfirmationChimeSampleProvider(sampleRate, channels));
+        Start(deviceId, (sampleRate, channels) => new ProtectionTestSampleProvider(
+            sampleRate,
+            channels,
+            SignalLevels.GetAmplitude(level)));
     }
 
     private void Start(string deviceId, Func<int, int, ISampleProvider> createSource)

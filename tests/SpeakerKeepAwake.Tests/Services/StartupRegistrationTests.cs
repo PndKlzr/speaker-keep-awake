@@ -39,11 +39,47 @@ public sealed class StartupRegistrationTests
         Assert.False(registration.IsEnabled);
     }
 
+    [Fact]
+    public void EnsureEnabledDoesNotRewriteMatchingRegistration()
+    {
+        const string command = "\"C:\\Apps\\SpeakerKeepAwake.exe\"";
+        var registry = new FakeStartupRegistry { Value = command };
+        var registration = new StartupRegistration(@"C:\Apps\SpeakerKeepAwake.exe", registry);
+
+        registration.EnsureEnabled(true);
+
+        Assert.Equal(0, registry.WriteCalls);
+        Assert.Equal(command, registry.Value);
+    }
+
+    [Fact]
+    public void EnsureDisabledDeletesStaleRegistration()
+    {
+        var registry = new FakeStartupRegistry { Value = "\"C:\\Old\\SpeakerKeepAwake.exe\"" };
+        var registration = new StartupRegistration(@"C:\Apps\SpeakerKeepAwake.exe", registry);
+
+        registration.EnsureEnabled(false);
+
+        Assert.Null(registry.Value);
+        Assert.Equal(1, registry.DeleteCalls);
+    }
+
     private sealed class FakeStartupRegistry : IStartupRegistry
     {
         public string? Value { get; set; }
+        public int WriteCalls { get; private set; }
+        public int DeleteCalls { get; private set; }
         public string? Read() => Value;
-        public void Write(string value) => Value = value;
-        public void Delete() => Value = null;
+        public void Write(string value)
+        {
+            WriteCalls++;
+            Value = value;
+        }
+
+        public void Delete()
+        {
+            DeleteCalls++;
+            Value = null;
+        }
     }
 }
