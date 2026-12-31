@@ -54,6 +54,7 @@ public sealed class KeepAliveRenderer : IKeepAliveRenderer
                 .Build();
             _output.Init(source.ToWaveProvider());
             _output.Play();
+            OwnSessionVolume.Restore(deviceId);
         }
         catch
         {
